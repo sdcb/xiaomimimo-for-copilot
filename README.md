@@ -72,6 +72,8 @@ Full support for MiMo's `reasoning_content`. Watch the model's thought process i
 ### Vision Support
 Drop a screenshot or UI mockup into chat and any MiMo V2.6 model will analyze it directly. Perfect for understanding code screenshots, design specs, and visual debugging.
 
+Images produced **by tools** (MCP screenshots, the built-in file viewer, `chrome-devtools`, …) work too: because MiMo only reads image parts from user messages, tool-result images are forwarded in a follow-up user message instead of being dropped.
+
 ### Inherits Every Copilot Capability
 Because this plugs into Copilot's native provider API, you get the full stack for free:
 - **Agent mode** — autonomous multi-step tasks

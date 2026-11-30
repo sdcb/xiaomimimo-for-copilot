@@ -20,18 +20,18 @@ export function convertMessages(
 		let textContent = '';
 		const imageParts: MiMoContentPart[] = [];
 		const toolCalls: MiMoToolCall[] = [];
-		const toolResults: Array<{ callId: string; content: string }> = [];
+		const toolResults: Array<{
+			callId: string;
+			content: string;
+			images: MiMoContentPart[];
+		}> = [];
 
 		for (const part of message.content) {
 			if (part instanceof vscode.LanguageModelTextPart) {
 				textContent += part.value;
 			} else if (part instanceof vscode.LanguageModelDataPart) {
 				if (part.mimeType.startsWith('image/')) {
-					const base64 = Buffer.from(part.data).toString('base64');
-					imageParts.push({
-						type: 'image_url',
-						image_url: { url: `data:${part.mimeType};base64,${base64}` },
-					});
+					imageParts.push(toImagePart(part));
 				}
 			} else if (part instanceof vscode.LanguageModelToolCallPart) {
 				toolCalls.push({
@@ -43,15 +43,36 @@ export function convertMessages(
 					},
 				});
 			} else if (part instanceof vscode.LanguageModelToolResultPart) {
+				// Tool results may carry images nested as DataParts (MCP tools such
+				// as chrome-devtools screenshots and the built-in file viewer do
+				// this). They cannot go into the `tool` message itself: the MiMo
+				// endpoint only reads images from user-role messages, so they are
+				// collected here and re-attached as a follow-up user message.
 				let toolContent = '';
+				const resultImages: MiMoContentPart[] = [];
 				for (const item of part.content) {
 					if (item instanceof vscode.LanguageModelTextPart) {
 						toolContent += item.value;
+					} else if (
+						item instanceof vscode.LanguageModelDataPart &&
+						item.mimeType.startsWith('image/')
+					) {
+						resultImages.push(toImagePart(item));
 					}
 				}
 				toolResults.push({
 					callId: part.callId,
-					content: toolContent || JSON.stringify(part.content),
+					// The tool message must not be empty (the API would treat the tool
+					// call as unanswered), so leave a readable note when there is no
+					// text — images are delivered separately in the next message.
+					content:
+						toolContent ||
+						(resultImages.length === 0
+							? '[Tool returned no output]'
+							: resultImages.length === 1
+								? '[Tool returned an image; it is attached in the next message]'
+								: `[Tool returned ${resultImages.length} images; they are attached in the next message]`),
+					images: resultImages,
 				});
 			}
 		}
@@ -107,9 +128,38 @@ export function convertMessages(
 				tool_call_id: tr.callId,
 			});
 		}
+
+		// Images produced by tools are re-attached in a user message: MiMo only
+		// accepts image parts on user-role messages, and silently ignores them
+		// when they are nested in a tool message.
+		const toolImages = toolResults.flatMap((tr) => tr.images);
+		if (toolImages.length > 0) {
+			result.push({
+				role: 'user',
+				content: [
+					{
+						type: 'text',
+						text:
+							toolImages.length === 1
+								? '[Image returned by the tool result above]'
+								: `[${toolImages.length} images returned by the tool results above]`,
+					},
+					...toolImages,
+				],
+			});
+		}
 	}
 
 	return result;
+}
+
+/** Encode a VS Code image DataPart as an OpenAI-compatible `image_url` part. */
+function toImagePart(part: vscode.LanguageModelDataPart): MiMoContentPart {
+	const base64 = Buffer.from(part.data).toString('base64');
+	return {
+		type: 'image_url',
+		image_url: { url: `data:${part.mimeType};base64,${base64}` },
+	};
 }
 
 function mapRole(role: vscode.LanguageModelChatMessageRole): 'user' | 'assistant' {
